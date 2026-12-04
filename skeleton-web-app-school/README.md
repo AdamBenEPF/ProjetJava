@@ -18,7 +18,7 @@ Une courte vidéo d'introduction présente l'application à la première visite 
 2. [Prérequis](#prérequis)
 3. [Lancer le projet](#lancer-le-projet)
 4. [Comptes de démonstration](#comptes-de-démonstration)
-5. [Problèmes fréquents](#problèmes-fréquents)
+5. [Déploiement sur une VM (Azure)](#déploiement-sur-une-vm-azure)
 6. [Documentation détaillée](#documentation-détaillée)
 
 ## Architecture
@@ -131,6 +131,39 @@ Ouvre ensuite **http://localhost:4200**.
 - Base : `Ctrl + C` puis `docker compose down` dans `back-app/back-app`. Les données sont conservées dans le volume Docker `postgres_data`.
 - Pour **repartir d'une base vide** (les migrations Flyway seront rejouées au prochain lancement du back) : `docker compose down -v`.
 
+
+## Déploiement sur une VM (Azure)
+
+En production, toute l'application tourne dans Docker (`docker-compose.prod.yml`) et n'expose qu'**un seul port, `8080`** :
+
+```
+ Navigateur ──▶ :8080 nginx (front Angular compilé) ──/api──▶ back Spring Boot ──▶ PostgreSQL
+```
+
+Le back et la base ne sont pas accessibles depuis l'extérieur. Sur Azure, il suffit d'ouvrir les ports `22` (SSH) et `8080` dans le groupe de sécurité réseau.
+
+### Déploiement automatique (Ansible, depuis sa machine)
+
+```bash
+cd deploy
+cp secrets.example.yml secrets.yml   # puis remplir (non versionné)
+ansible-playbook -i inventory.ini playbook.yml --ask-become-pass   # + --ask-pass si connexion SSH par mot de passe
+```
+
+Le playbook installe Docker, crée un swap de 4 Go (nécessaire pour compiler Angular sur une petite VM), envoie le code local, écrit le `.env`, lance les conteneurs puis vérifie que l'API répond. Adapter l'IP, l'utilisateur ou la clé SSH dans `deploy/inventory.ini`.
+
+### Déploiement manuel (sur la VM)
+
+```bash
+cd skeleton-web-app-school
+nano .env    # DATABASE_NAME, DATABASE_USER, DATABASE_PASSWORD, GROQ_API_KEY
+docker compose -f docker-compose.prod.yml up -d --build
+docker compose -f docker-compose.prod.yml logs -f back   # attendre "Started BackAppApplication"
+```
+
+L'application est alors disponible sur `http://<IP_DE_LA_VM>:8080`.
+
+> Le mot de passe de la base n'est pris en compte qu'à la **création** du volume `postgres_data` : pour le changer ensuite, il faut repartir d'une base vide (`docker compose -f docker-compose.prod.yml down -v`).
 
 ## Documentation détaillée
 
