@@ -1,0 +1,118 @@
+# Déploie Planning Repas (PostgreSQL + Spring Boot + Angular/nginx) sur la VM Azure.
+#
+# Usage (depuis skeleton-web-app-school/deploy) :
+#   cp secrets.example.yml secrets.yml   # puis remplir
+#   ansible-playbook -i inventory.ini playbook.yml --ask-become-pass   # (--ask-pass en plus si connexion par mot de passe)
+#
+# Le code envoyé est celui de ton Mac (pas besoin de push sur GitHub).
+- name: Déployer Planning Repas
+  hosts: azure
+  become: true
+  vars_files:
+    - secrets.yml
+  vars:
+    app_dir: "/home/{{ ansible_user }}/ProjetJava/skeleton-web-app-school"
+    compose_file: docker-compose.prod.yml
+    swap_size_mb: 4096
+    app_port: 8080
+
+  tasks:
+    # ---------- Docker ----------
+    - name: Installer Docker (script officiel)
+      ansible.builtin.shell: curl -fsSL https://get.docker.com | sh
+      args:
+        creates: /usr/bin/docker
+
+    - name: Démarrer Docker au boot
+      ansible.builtin.service:
+        name: docker
+        state: started
+        enabled: true
+
+    - name: Ajouter l'utilisateur au groupe docker
+      ansible.builtin.user:
+        name: "{{ ansible_user }}"
+        groups: docker
+        append: true
+
+    # ---------- Swap (nécessaire pour compiler Angular sur une petite VM) ----------
+    - name: Vérifier si le swapfile existe
+      ansible.builtin.stat:
+        path: /swapfile
+      register: swapfile
+
+    - name: Créer le swapfile
+      ansible.builtin.shell: |
+        fallocate -l {{ swap_size_mb }}M /swapfile
+        chmod 600 /swapfile
+        mkswap /swapfile
+      when: not swapfile.stat.exists
+
+    - name: Lister les swaps actifs
+      ansible.builtin.command: swapon --show=NAME --noheadings
+      register: active_swaps
+      changed_when: false
+
+    - name: Activer le swap
+      ansible.builtin.command: swapon /swapfile
+      when: "'/swapfile' not in active_swaps.stdout"
+
+    - name: Rendre le swap permanent
+      ansible.builtin.lineinfile:
+        path: /etc/fstab
+        line: "/swapfile none swap sw 0 0"
+
+    # ---------- Code ----------
+    - name: Créer le dossier de l'application
+      ansible.builtin.file:
+        path: "{{ app_dir }}"
+        state: directory
+        owner: "{{ ansible_user }}"
+        mode: "0755"
+
+    - name: Envoyer le code du projet
+      become: false
+      ansible.posix.synchronize:
+        src: "{{ playbook_dir }}/../"
+        dest: "{{ app_dir }}/"
+        rsync_opts:
+          - "--exclude=node_modules"
+          - "--exclude=dist"
+          - "--exclude=.angular"
+          - "--exclude=target"
+          - "--exclude=.env"
+          - "--exclude=deploy/secrets.yml"
+          - "--exclude=.DS_Store"
+          - "--exclude=img-readme"
+
+    - name: Écrire le fichier .env
+      ansible.builtin.copy:
+        dest: "{{ app_dir }}/.env"
+        owner: "{{ ansible_user }}"
+        mode: "0600"
+        content: |
+          DATABASE_NAME={{ database_name }}
+          DATABASE_USER={{ database_user }}
+          DATABASE_PASSWORD={{ database_password }}
+          GROQ_API_KEY={{ groq_api_key }}
+
+    # ---------- Lancement ----------
+    - name: Construire et lancer les conteneurs (long la première fois)
+      ansible.builtin.command: docker compose -f {{ compose_file }} up -d --build
+      args:
+        chdir: "{{ app_dir }}"
+      register: compose
+      changed_when: true
+
+    - name: Attendre que l'API réponde
+      ansible.builtin.uri:
+        url: "http://localhost:{{ app_port }}/api/recipes"
+        status_code: 200
+      register: api
+      until: api.status == 200
+      retries: 30
+      delay: 5
+
+    - name: Afficher l'URL
+      ansible.builtin.debug:
+        msg: "Application en ligne : http://{{ ansible_host }}:{{ app_port }}"

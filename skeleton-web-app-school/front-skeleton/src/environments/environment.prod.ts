@@ -1,4 +1,5 @@
 export const environment = {
   production: true,
-  apiUrl: "http://localhost:8080/api",
+  /** Relatif : en production, nginx (conteneur front) redirige `/api` vers le back Spring Boot. */
+  apiUrl: "/api",
 }
